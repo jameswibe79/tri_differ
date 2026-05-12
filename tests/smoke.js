@@ -114,6 +114,26 @@ async function main() {
   await page.waitForFunction(() => !document.querySelector(".workspace").classList.contains("is-left-collapsed"), null, {
     timeout: 5000,
   });
+  await page.waitForFunction(
+    (widthBefore) => Math.abs(document.querySelector(".docs-grid").getBoundingClientRect().width - widthBefore) < 30,
+    widthBeforeCollapse,
+    { timeout: 5000 },
+  );
+  const rightWidthBeforeCollapse = await page.locator(".docs-grid").evaluate((el) => el.getBoundingClientRect().width);
+  await page.click("#toggleRightRail");
+  await page.waitForFunction(() => document.querySelector(".workspace").classList.contains("is-right-collapsed"), null, {
+    timeout: 5000,
+  });
+  await page.waitForFunction(
+    (widthBefore) => document.querySelector(".docs-grid").getBoundingClientRect().width > widthBefore + 300,
+    rightWidthBeforeCollapse,
+    { timeout: 5000 },
+  );
+  const widthAfterRightCollapse = await page.locator(".docs-grid").evaluate((el) => el.getBoundingClientRect().width);
+  await page.click("#toggleRightRail");
+  await page.waitForFunction(() => !document.querySelector(".workspace").classList.contains("is-right-collapsed"), null, {
+    timeout: 5000,
+  });
 
   await page.waitForFunction(() => Number.parseFloat(getComputedStyle(document.querySelector(".word-pages")).zoom) < 1, null, {
     timeout: 5000,
@@ -188,6 +208,22 @@ async function main() {
     activeTasks: document.querySelectorAll(".task-row.is-active").length,
     selectedWindowRows: document.querySelectorAll(".compare-slot.is-selected").length,
     selectedDocPanes: document.querySelectorAll(".doc-pane.is-selected").length,
+    currentFileMarkers: document.querySelectorAll(".file-node.is-current-file").length,
+    fileNodeMaxHeight: Math.max(
+      ...Array.from(document.querySelectorAll(".file-node")).map((el) => Math.round(el.getBoundingClientRect().height)),
+    ),
+    fileWindowLinkVisible:
+      document.querySelector(".file-node.is-window-a .file-node-badge")?.textContent.trim() === "A" &&
+      document.querySelector(".file-node.is-window-b .file-node-badge")?.textContent.trim() === "B" &&
+      document.querySelector(".compare-slot.is-window-a .compare-slot-label")?.textContent.trim() === "A" &&
+      document.querySelector(".compare-slot.is-window-b .compare-slot-label")?.textContent.trim() === "B" &&
+      Array.from(document.querySelectorAll(".file-node-meta")).some((el) => el.textContent.includes("窗口 A")),
+    toggleButtonsIntegrated:
+      ["#toggleLeftRail", "#toggleRightRail"].every((selector) => {
+        const el = document.querySelector(selector);
+        const position = getComputedStyle(el).position;
+        return position !== "absolute" && position !== "fixed" && el.parentElement.classList.contains("rail-switch");
+      }),
     paneSelects: document.querySelectorAll("[data-pane-select]").length,
     compareSlots: document.querySelectorAll(".compare-slot").length,
     openTabs: document.querySelectorAll("[data-open-tab]").length,
@@ -253,6 +289,8 @@ async function main() {
   result.taskOneRestoredTitles = taskOneRestoredTitles;
   result.leftRailCollapsedWidthGain = widthAfterCollapse - widthBeforeCollapse;
   result.leftRailCollapsedWorked = widthAfterCollapse > widthBeforeCollapse + 240;
+  result.rightRailCollapsedWidthGain = widthAfterRightCollapse - rightWidthBeforeCollapse;
+  result.rightRailCollapsedWorked = widthAfterRightCollapse > rightWidthBeforeCollapse + 300;
   result.errors = errors;
   await page.screenshot({ path: "/tmp/tri_differ_smoke/smoke.png", fullPage: true });
   await browser.close();
@@ -268,6 +306,9 @@ async function main() {
     result.compareSlots !== 2 ||
     result.selectedWindowRows !== 1 ||
     result.selectedDocPanes !== 1 ||
+    result.currentFileMarkers !== 1 ||
+    result.fileNodeMaxHeight > 38 ||
+    !result.fileWindowLinkVisible ||
     result.openTabs !== 0 ||
     result.hasLegacyTabText
   ) {
@@ -286,6 +327,12 @@ async function main() {
   }
   if (!result.leftRailCollapsedWorked) {
     throw new Error(`Left rail collapse did not return space to document panes: ${JSON.stringify(result)}`);
+  }
+  if (!result.rightRailCollapsedWorked) {
+    throw new Error(`Right rail collapse did not return space to document panes: ${JSON.stringify(result)}`);
+  }
+  if (!result.toggleButtonsIntegrated) {
+    throw new Error(`Rail toggle buttons are still visually detached from the layout: ${JSON.stringify(result)}`);
   }
   if (!result.rightRailContainsIndex || !result.rightRailContainsSummary) {
     throw new Error(`Overview and index are not in the right rail: ${JSON.stringify(result)}`);

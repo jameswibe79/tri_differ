@@ -36,7 +36,8 @@
     notice: "",
     revision: 0,
     pendingAnalyze: false,
-    leftRailCollapsed: false
+    leftRailCollapsed: false,
+    rightRailCollapsed: false
   };
 
   var els = {};
@@ -48,6 +49,7 @@
   function init() {
     els.workspace = document.getElementById("workspace");
     els.toggleLeftRail = document.getElementById("toggleLeftRail");
+    els.toggleRightRail = document.getElementById("toggleRightRail");
     els.fileSlots = document.getElementById("fileSlots");
     els.docsGrid = document.getElementById("docsGrid");
     els.summarySection = document.getElementById("summarySection");
@@ -127,6 +129,12 @@
       if (state.zoomMode === "fit") scheduleFitZoom();
     });
 
+    els.toggleRightRail.addEventListener("click", function () {
+      state.rightRailCollapsed = !state.rightRailCollapsed;
+      renderLayoutState();
+      if (state.zoomMode === "fit") scheduleFitZoom();
+    });
+
     els.toggleSummary.addEventListener("click", function () {
       state.summaryExpanded = !state.summaryExpanded;
       renderSummary();
@@ -158,11 +166,19 @@
   }
 
   function renderLayoutState() {
-    if (!els.workspace || !els.toggleLeftRail) return;
+    if (!els.workspace) return;
     els.workspace.classList.toggle("is-left-collapsed", state.leftRailCollapsed);
-    els.toggleLeftRail.textContent = state.leftRailCollapsed ? "文件" : "隐藏";
-    els.toggleLeftRail.setAttribute("aria-expanded", state.leftRailCollapsed ? "false" : "true");
-    els.toggleLeftRail.title = state.leftRailCollapsed ? "显示左边栏" : "隐藏左边栏";
+    els.workspace.classList.toggle("is-right-collapsed", state.rightRailCollapsed);
+    if (els.toggleLeftRail) {
+      els.toggleLeftRail.textContent = state.leftRailCollapsed ? "文件" : "隐藏";
+      els.toggleLeftRail.setAttribute("aria-expanded", state.leftRailCollapsed ? "false" : "true");
+      els.toggleLeftRail.title = state.leftRailCollapsed ? "显示左边栏" : "隐藏左边栏";
+    }
+    if (els.toggleRightRail) {
+      els.toggleRightRail.textContent = state.rightRailCollapsed ? "索引" : "隐藏";
+      els.toggleRightRail.setAttribute("aria-expanded", state.rightRailCollapsed ? "false" : "true");
+      els.toggleRightRail.title = state.rightRailCollapsed ? "显示右边栏" : "隐藏右边栏";
+    }
   }
 
   function renderFileSlots() {
@@ -289,9 +305,11 @@
         .map(function (win, paneIndex) {
           var doc = getDocById(win.docId);
           var selected = win.id === state.activeWindowId ? " is-selected" : "";
+          var linkClass = " is-window-" + windowLetter(paneIndex).toLowerCase();
           return (
             '<div class="compare-slot' +
             selected +
+            linkClass +
             '" data-window-row="' +
             win.id +
             '">' +
@@ -369,8 +387,11 @@
     else if (doc.isLoading) classes.push("is-loading");
     else classes.push("is-loaded");
     if (windowIndex !== -1) classes.push("is-open-file");
+    if (windowIndex !== -1) classes.push("is-window-" + windowLetter(windowIndex).toLowerCase());
     if (activeWin && activeWin.docId === doc.index) classes.push("is-current-file");
     var meta = doc.error ? doc.error : formatDocStats(doc);
+    var linkText = windowIndex !== -1 ? "窗口 " + windowLetter(windowIndex) + " · " : "";
+    if (activeWin && activeWin.docId === doc.index) linkText = "当前" + linkText;
     var badge = windowIndex !== -1 ? '<span class="file-node-badge">' + windowLetter(windowIndex) + "</span>" : "";
     return (
       '<div class="file-node-row">' +
@@ -387,7 +408,7 @@
       escapeHtml(doc.name) +
       "</span>" +
       '<span class="file-node-meta">' +
-      escapeHtml(docLabel(doc.index) + " · " + meta) +
+      escapeHtml(linkText + docLabel(doc.index) + " · " + meta) +
       "</span>" +
       "</span>" +
       badge +

@@ -36,7 +36,6 @@
       </header>
 
       <main class="workspace" id="workspace">
-        <button class="left-rail-toggle" id="toggleLeftRail" type="button" aria-expanded="true">隐藏</button>
         <aside class="left-rail" aria-label="文件与任务">
           <section class="rail-section files-section">
             <div class="section-title">
@@ -47,7 +46,15 @@
           </section>
         </aside>
 
+        <div class="rail-switch rail-switch-left" aria-label="左侧栏开关">
+          <button class="rail-toggle-button" id="toggleLeftRail" type="button" aria-expanded="true">隐藏</button>
+        </div>
+
         <section class="docs-grid" id="docsGrid" aria-label="文档内容"></section>
+
+        <div class="rail-switch rail-switch-right" aria-label="右侧栏开关">
+          <button class="rail-toggle-button" id="toggleRightRail" type="button" aria-expanded="true">隐藏</button>
+        </div>
 
         <aside class="right-rail" aria-label="概览与索引">
           <section class="rail-section summary-section is-collapsed" id="summarySection">
