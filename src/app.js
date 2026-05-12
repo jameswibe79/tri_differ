@@ -5,6 +5,8 @@
   var MAX_TASKS = 24;
   var MIN_TEXT_LENGTH = 6;
   var TEXT_MATCH_LIMIT = 1200;
+  var TEXT_LENGTH_BUCKET_SIZE = 8;
+  var COMPARE_YIELD_EVERY = 128;
   var WORD_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
   var PX_PER_INCH = 96;
   var TWIPS_PER_INCH = 1440;
@@ -32,6 +34,7 @@
     manualZoom: 0.75,
     fitZooms: Object.create(null),
     summaryExpanded: false,
+    analysisStats: emptyAnalysisStats(),
     isBusy: false,
     notice: "",
     revision: 0,
@@ -116,6 +119,7 @@
       state.fitZooms = Object.create(null);
       state.textMatches = [];
       state.imageMatches = [];
+      state.analysisStats = emptyAnalysisStats();
       state.activeMatchId = null;
       bumpRevision();
       renderAll();
@@ -432,6 +436,8 @@
       { paragraphs: 0, sentences: 0, images: 0 }
     );
     var allMatches = state.textMatches.length + state.imageMatches.length;
+    var statsTotal = state.analysisStats.textComparisons + state.analysisStats.imageComparisons;
+    var statsNaive = state.analysisStats.textNaivePairs + state.analysisStats.imageNaivePairs;
     var stats = [
       ["文档", loadedDocs.length],
       ["任务", state.tasks.length],
@@ -441,6 +447,8 @@
       ["图片", totals.images],
       ["文本项", state.textMatches.length],
       ["图片项", state.imageMatches.length],
+      ["实算", formatCount(statsTotal)],
+      ["全量", formatCount(statsNaive)],
       ["索引", allMatches]
     ];
 
@@ -480,6 +488,13 @@
       "</small>" +
       "</div>"
     );
+  }
+
+  function formatCount(value) {
+    var count = Number(value) || 0;
+    if (count >= 1000000) return Math.round(count / 100000) / 10 + "M";
+    if (count >= 1000) return Math.round(count / 100) / 10 + "K";
+    return String(count);
   }
 
   function renderDocs() {
@@ -1818,6 +1833,7 @@
     state.pendingAnalyze = false;
     state.isBusy = true;
     state.activeMatchId = null;
+    state.analysisStats = emptyAnalysisStats();
     renderSummary();
     renderMatches();
     updateControls();
@@ -1826,14 +1842,16 @@
 
     try {
       await prepareImageFingerprints(docs);
-      var textMatches = compareText(docs, state.textThreshold);
-      var imageMatches = compareImages(docs, state.imageThreshold);
+      var textResult = await compareText(docs, state.textThreshold, revision);
+      var imageResult = await compareImages(docs, state.imageThreshold, revision);
       if (revision !== state.revision) {
         state.pendingAnalyze = true;
         return;
       }
-      state.textMatches = textMatches;
-      state.imageMatches = imageMatches;
+      state.textMatches = textResult.matches;
+      state.imageMatches = imageResult.matches;
+      state.analysisStats = mergeAnalysisStats(textResult.stats, imageResult.stats);
+      window.__triDifferAnalysisStats = state.analysisStats;
       state.notice = "";
       if (state.textMatches.length >= TEXT_MATCH_LIMIT) {
         state.notice = "文本索引已按最高相似度保留前 " + TEXT_MATCH_LIMIT + " 项";
@@ -1850,39 +1868,175 @@
     }
   }
 
-  function compareText(docs, threshold) {
+  async function compareText(docs, threshold, revision) {
+    var profilesByDoc = buildTextProfilesByDoc(docs);
     var matches = [];
+    var seen = Object.create(null);
+    var stats = {
+      textCandidates: 0,
+      textComparisons: 0,
+      textNaivePairs: 0,
+      imageCandidates: 0,
+      imageComparisons: 0,
+      imageNaivePairs: 0
+    };
+
+    addExactTextMatches(profilesByDoc.all, threshold, matches, seen, stats);
+
     for (var i = 0; i < docs.length; i += 1) {
       for (var j = i + 1; j < docs.length; j += 1) {
-        var left = comparableSentences(docs[i]);
-        var right = comparableSentences(docs[j]);
-        for (var a = 0; a < left.length; a += 1) {
-          for (var b = 0; b < right.length; b += 1) {
-            if (!lengthsCanMatch(left[a].normalized, right[b].normalized)) continue;
-            var score = textSimilarity(left[a].normalized, right[b].normalized);
-            if (score >= threshold) {
-              matches.push({
-                id: "t-" + left[a].id + "-" + right[b].id,
-                type: "text",
-                score: score,
-                a: left[a],
-                b: right[b]
-              });
-            }
-          }
+        if (revision !== state.revision) return { matches: [], stats: stats };
+        var left = profilesByDoc.byId[docs[i].index] || [];
+        var right = profilesByDoc.byId[docs[j].index] || [];
+        stats.textNaivePairs += left.length * right.length;
+        compareTextProfilePair(left, right, threshold, matches, seen, stats);
+        if ((i * docs.length + j) % COMPARE_YIELD_EVERY === 0) {
+          await waitForFrame();
         }
       }
     }
     matches.sort(function (a, b) {
       return b.score - a.score || a.a.docIndex - b.a.docIndex || a.a.paragraphIndex - b.a.paragraphIndex;
     });
-    return matches.slice(0, TEXT_MATCH_LIMIT);
+    return { matches: matches.slice(0, TEXT_MATCH_LIMIT), stats: stats };
   }
 
   function comparableSentences(doc) {
     return doc.sentences.filter(function (sentence) {
       return sentence.normalized.length >= MIN_TEXT_LENGTH;
     });
+  }
+
+  function buildTextProfilesByDoc(docs) {
+    var byId = Object.create(null);
+    var all = [];
+    docs.forEach(function (doc) {
+      var profiles = comparableSentences(doc).map(function (sentence) {
+        return createTextProfile(sentence);
+      });
+      byId[doc.index] = profiles;
+      all = all.concat(profiles);
+    });
+    return { byId: byId, all: all };
+  }
+
+  function createTextProfile(sentence) {
+    var normalized = sentence.normalized;
+    var map = bigramMap(normalized);
+    return {
+      sentence: sentence,
+      normalized: normalized,
+      length: normalized.length,
+      bigramMap: map,
+      bigramKeys: Object.keys(map),
+      bigramCount: Math.max(normalized.length - 1, 1),
+      uid: sentence.id,
+      docIndex: sentence.docIndex
+    };
+  }
+
+  function addExactTextMatches(profiles, threshold, matches, seen, stats) {
+    var groups = Object.create(null);
+    profiles.forEach(function (profile) {
+      var key = profile.normalized;
+      if (!groups[key]) groups[key] = [];
+      groups[key].push(profile);
+    });
+    Object.keys(groups).forEach(function (key) {
+      var group = groups[key];
+      if (group.length < 2) return;
+      for (var i = 0; i < group.length; i += 1) {
+        for (var j = i + 1; j < group.length; j += 1) {
+          if (group[i].docIndex === group[j].docIndex) continue;
+          stats.textCandidates += 1;
+          stats.textComparisons += 1;
+          addTextMatch(group[i], group[j], 1, threshold, matches, seen, stats);
+        }
+      }
+    });
+  }
+
+  function compareTextProfilePair(left, right, threshold, matches, seen, stats) {
+    if (!left.length || !right.length) return;
+    var indexed = buildTextCandidateIndex(right);
+    left.forEach(function (leftProfile) {
+      var candidates = collectTextCandidates(leftProfile, indexed);
+      Object.keys(candidates).forEach(function (uid) {
+        var rightProfile = candidates[uid];
+        if (!rightProfile || !lengthsCanMatch(leftProfile.normalized, rightProfile.normalized)) return;
+        if (seen[textProfilePairKey(leftProfile, rightProfile)]) return;
+        stats.textCandidates += 1;
+        stats.textComparisons += 1;
+        var score = textSimilarityProfiles(leftProfile, rightProfile);
+        addTextMatch(leftProfile, rightProfile, score, threshold, matches, seen, stats);
+      });
+    });
+  }
+
+  function buildTextCandidateIndex(profiles) {
+    var index = Object.create(null);
+    profiles.forEach(function (profile) {
+      var bucket = textLengthBucket(profile.length);
+      profile.bigramKeys.forEach(function (gram) {
+        var key = bucket + "|" + gram;
+        if (!index[key]) index[key] = [];
+        index[key].push(profile);
+      });
+    });
+    return index;
+  }
+
+  function collectTextCandidates(profile, index) {
+    var result = Object.create(null);
+    var buckets = candidateLengthBuckets(profile.length);
+    profile.bigramKeys.forEach(function (gram) {
+      buckets.forEach(function (bucket) {
+        var profiles = index[bucket + "|" + gram];
+        if (!profiles) return;
+        profiles.forEach(function (candidate) {
+          result[candidate.uid] = candidate;
+        });
+      });
+    });
+    return result;
+  }
+
+  function candidateLengthBuckets(length) {
+    var min = Math.max(MIN_TEXT_LENGTH, Math.floor(length * 0.36));
+    var max = Math.ceil(length / 0.36);
+    var start = textLengthBucket(min);
+    var end = textLengthBucket(max);
+    var buckets = [];
+    for (var bucket = start; bucket <= end; bucket += 1) {
+      buckets.push(bucket);
+    }
+    return buckets;
+  }
+
+  function textLengthBucket(length) {
+    return Math.floor(length / TEXT_LENGTH_BUCKET_SIZE);
+  }
+
+  function addTextMatch(left, right, score, threshold, matches, seen, stats) {
+    if (score < threshold) return;
+    var a = left.docIndex <= right.docIndex ? left : right;
+    var b = left.docIndex <= right.docIndex ? right : left;
+    var key = textProfilePairKey(a, b);
+    if (seen[key]) return;
+    seen[key] = true;
+    matches.push({
+      id: "t-" + a.sentence.id + "-" + b.sentence.id,
+      type: "text",
+      score: score,
+      a: a.sentence,
+      b: b.sentence
+    });
+  }
+
+  function textProfilePairKey(left, right) {
+    var a = left.docIndex <= right.docIndex ? left : right;
+    var b = left.docIndex <= right.docIndex ? right : left;
+    return a.uid + "|" + b.uid;
   }
 
   function lengthsCanMatch(left, right) {
@@ -1901,6 +2055,28 @@
     var containment = longer.indexOf(shorter) !== -1 ? 0.86 + 0.14 * lengthRatio : 0;
     var dice = diceCoefficient(left, right);
     return Math.max(containment, dice);
+  }
+
+  function textSimilarityProfiles(left, right) {
+    if (!left.normalized || !right.normalized) return 0;
+    if (left.normalized === right.normalized) return 1;
+    var shorter = left.length < right.length ? left : right;
+    var longer = left.length < right.length ? right : left;
+    var lengthRatio = shorter.length / longer.length;
+    var containment = longer.normalized.indexOf(shorter.normalized) !== -1 ? 0.86 + 0.14 * lengthRatio : 0;
+    var dice = diceCoefficientProfiles(left, right);
+    return Math.max(containment, dice);
+  }
+
+  function diceCoefficientProfiles(left, right) {
+    if (left.length < 2 || right.length < 2) return left.normalized === right.normalized ? 1 : 0;
+    var small = left.bigramKeys.length < right.bigramKeys.length ? left : right;
+    var large = small === left ? right : left;
+    var intersection = 0;
+    small.bigramKeys.forEach(function (key) {
+      if (large.bigramMap[key]) intersection += Math.min(small.bigramMap[key], large.bigramMap[key]);
+    });
+    return (2 * intersection) / (left.bigramCount + right.bigramCount);
   }
 
   function diceCoefficient(left, right) {
@@ -1939,43 +2115,136 @@
       } catch (error) {
         image.hashError = error && error.message ? error.message : "图片指纹失败";
       }
+      if (i % COMPARE_YIELD_EVERY === 0) {
+        await waitForFrame();
+      }
     }
   }
 
-  function compareImages(docs, threshold) {
+  async function compareImages(docs, threshold, revision) {
+    var profiles = buildImageProfiles(docs);
     var matches = [];
-    for (var i = 0; i < docs.length; i += 1) {
-      for (var j = i + 1; j < docs.length; j += 1) {
-        var left = docs[i].images;
-        var right = docs[j].images;
-        for (var a = 0; a < left.length; a += 1) {
-          for (var b = 0; b < right.length; b += 1) {
-            var exact = left[a].digest && left[a].digest === right[b].digest;
-            var distance = exact ? 0 : 65;
-            var score = exact ? 1 : 0;
-            if (!exact && left[a].hash && right[b].hash) {
-              distance = hammingDistance(left[a].hash, right[b].hash);
-              score = Math.max(0, 1 - distance / left[a].hash.length);
-            }
-            if (exact || distance <= threshold) {
-              matches.push({
-                id: "i-" + left[a].id + "-" + right[b].id,
-                type: "image",
-                exact: exact,
-                score: score,
-                distance: distance,
-                a: left[a],
-                b: right[b]
-              });
-            }
-          }
-        }
+    var candidates = Object.create(null);
+    var stats = {
+      textCandidates: 0,
+      textComparisons: 0,
+      textNaivePairs: 0,
+      imageCandidates: 0,
+      imageComparisons: 0,
+      imageNaivePairs: imageNaivePairCount(docs)
+    };
+
+    collectExactImageCandidates(profiles, candidates);
+    collectHashBandImageCandidates(profiles, threshold, candidates);
+
+    var keys = Object.keys(candidates);
+    for (var i = 0; i < keys.length; i += 1) {
+      if (revision !== state.revision) return { matches: [], stats: stats };
+      var pair = candidates[keys[i]];
+      stats.imageCandidates += 1;
+      stats.imageComparisons += 1;
+      var left = pair.left.image;
+      var right = pair.right.image;
+      var exact = left.digest && left.digest === right.digest;
+      var distance = exact ? 0 : 65;
+      var score = exact ? 1 : 0;
+      if (!exact && left.hash && right.hash) {
+        distance = hammingDistance(left.hash, right.hash);
+        score = Math.max(0, 1 - distance / left.hash.length);
+      }
+      if (exact || distance <= threshold) {
+        matches.push({
+          id: "i-" + left.id + "-" + right.id,
+          type: "image",
+          exact: exact,
+          score: score,
+          distance: distance,
+          a: left,
+          b: right
+        });
+      }
+      if (i % COMPARE_YIELD_EVERY === 0) {
+        await waitForFrame();
       }
     }
     matches.sort(function (a, b) {
       return b.score - a.score || a.distance - b.distance;
     });
-    return matches;
+    return { matches: matches, stats: stats };
+  }
+
+  function buildImageProfiles(docs) {
+    var profiles = [];
+    docs.forEach(function (doc) {
+      doc.images.forEach(function (image) {
+        profiles.push({
+          image: image,
+          uid: image.id,
+          docIndex: image.docIndex
+        });
+      });
+    });
+    return profiles;
+  }
+
+  function imageNaivePairCount(docs) {
+    var count = 0;
+    for (var i = 0; i < docs.length; i += 1) {
+      for (var j = i + 1; j < docs.length; j += 1) {
+        count += docs[i].images.length * docs[j].images.length;
+      }
+    }
+    return count;
+  }
+
+  function collectExactImageCandidates(profiles, candidates) {
+    var groups = Object.create(null);
+    profiles.forEach(function (profile) {
+      var digest = profile.image.digest;
+      if (!digest) return;
+      if (!groups[digest]) groups[digest] = [];
+      groups[digest].push(profile);
+    });
+    Object.keys(groups).forEach(function (digest) {
+      addProfileGroupPairs(groups[digest], candidates);
+    });
+  }
+
+  function collectHashBandImageCandidates(profiles, threshold, candidates) {
+    var groups = Object.create(null);
+    profiles.forEach(function (profile) {
+      if (!profile.image.hash) return;
+      imageHashBandKeys(profile.image.hash, threshold).forEach(function (key) {
+        if (!groups[key]) groups[key] = [];
+        groups[key].push(profile);
+      });
+    });
+    Object.keys(groups).forEach(function (key) {
+      addProfileGroupPairs(groups[key], candidates);
+    });
+  }
+
+  function addProfileGroupPairs(group, candidates) {
+    if (group.length < 2) return;
+    for (var i = 0; i < group.length; i += 1) {
+      for (var j = i + 1; j < group.length; j += 1) {
+        if (group[i].docIndex === group[j].docIndex) continue;
+        var left = group[i].docIndex <= group[j].docIndex ? group[i] : group[j];
+        var right = group[i].docIndex <= group[j].docIndex ? group[j] : group[i];
+        candidates[left.uid + "|" + right.uid] = { left: left, right: right };
+      }
+    }
+  }
+
+  function imageHashBandKeys(hash, threshold) {
+    var bandCount = Math.max(1, Math.min(hash.length, Math.floor(threshold) + 1));
+    var keys = [];
+    for (var i = 0; i < bandCount; i += 1) {
+      var start = Math.floor((i * hash.length) / bandCount);
+      var end = Math.floor(((i + 1) * hash.length) / bandCount);
+      keys.push(i + ":" + hash.slice(start, end));
+    }
+    return keys;
   }
 
   async function fingerprintImage(url) {
@@ -2049,6 +2318,25 @@
       hash = Math.imul(hash, 16777619);
     }
     return "fnv-" + (hash >>> 0).toString(16);
+  }
+
+  function emptyAnalysisStats() {
+    return {
+      textCandidates: 0,
+      textComparisons: 0,
+      textNaivePairs: 0,
+      imageCandidates: 0,
+      imageComparisons: 0,
+      imageNaivePairs: 0
+    };
+  }
+
+  function mergeAnalysisStats(textStats, imageStats) {
+    var stats = emptyAnalysisStats();
+    Object.keys(stats).forEach(function (key) {
+      stats[key] = (textStats && textStats[key] ? textStats[key] : 0) + (imageStats && imageStats[key] ? imageStats[key] : 0);
+    });
+    return stats;
   }
 
   function buildMarkerSets() {
@@ -2236,6 +2524,7 @@
   function clearMatches() {
     state.textMatches = [];
     state.imageMatches = [];
+    state.analysisStats = emptyAnalysisStats();
     state.activeMatchId = null;
   }
 

@@ -235,6 +235,10 @@ async function main() {
     matchCount: Number(document.querySelector("#matchCount").textContent),
     textMatches: document.querySelectorAll('.match-item[data-type="text"]').length,
     imageMatches: document.querySelectorAll('.match-item[data-type="image"]').length,
+    analysisStats: window.__triDifferAnalysisStats || {},
+    summaryHasPerfStats:
+      Array.from(document.querySelectorAll(".summary-stat .stat-label")).some((el) => el.textContent.trim() === "实算") &&
+      Array.from(document.querySelectorAll(".summary-stat .stat-label")).some((el) => el.textContent.trim() === "全量"),
     activeImages: document.querySelectorAll(".image-card.is-active").length,
     wordPages: document.querySelectorAll(".word-page").length,
     wordParagraphs: document.querySelectorAll(".word-paragraph").length,
@@ -339,6 +343,11 @@ async function main() {
   }
   if (result.matchCount < 2) {
     throw new Error(`Unexpected smoke result: ${JSON.stringify(result)}`);
+  }
+  const actualComparisons = result.analysisStats.textComparisons + result.analysisStats.imageComparisons;
+  const naiveComparisons = result.analysisStats.textNaivePairs + result.analysisStats.imageNaivePairs;
+  if (!result.summaryHasPerfStats || !(actualComparisons > 0) || !(actualComparisons < naiveComparisons)) {
+    throw new Error(`Comparison indexing did not reduce candidate work: ${JSON.stringify(result)}`);
   }
   if (result.wordPages < 2 || result.wordParagraphs < 2 || result.extractedParagraphCards !== 0) {
     throw new Error(`Document is not rendered as Word-like pages: ${JSON.stringify(result)}`);
