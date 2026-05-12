@@ -97,6 +97,8 @@ def main():
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     image_same = make_png(1)
     image_other = make_png(8)
+    flood_paragraphs = [f"公共投标格式条款{i:04d}。" for i in range(1205)]
+    late_pair_text = "目标窗口专属雷同字段。"
     paths = [
         write_docx(
             "doc1.docx",
@@ -117,6 +119,21 @@ def main():
             "doc4.docx",
             ["第四份文档用于验证多文档加载。共享条款保持一致。"],
             image_other,
+        ),
+        write_docx(
+            "doc5.docx",
+            flood_paragraphs + [late_pair_text],
+            image_other,
+        ),
+        write_docx(
+            "doc6.docx",
+            flood_paragraphs,
+            image_other,
+        ),
+        write_docx(
+            "doc7.docx",
+            [late_pair_text],
+            image_same,
         ),
     ]
     for path in paths:

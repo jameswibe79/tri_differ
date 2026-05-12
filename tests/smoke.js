@@ -182,8 +182,49 @@ async function main() {
 
   await page.waitForFunction(
     () =>
+      Number(document.querySelector("#matchCount").textContent) > 0 &&
+      Array.from(document.querySelectorAll(".match-route")).every((el) =>
+        el.textContent.includes("文件 1 ↔ 文件 3"),
+      ),
+    null,
+    { timeout: 15000 },
+  );
+  const filteredPairBeforeClick = await page.evaluate(() => ({
+    count: Number(document.querySelector("#matchCount").textContent),
+    items: document.querySelectorAll(".match-item").length,
+    routes: Array.from(document.querySelectorAll(".match-route")).map((el) => el.textContent.trim()),
+  }));
+  await page.click(".match-item");
+  await page.waitForFunction(
+    () => {
+      const activeText = document.querySelectorAll(".sentence.is-active").length;
+      const activeImages = document.querySelectorAll(".image-card.is-active").length;
+      return activeText + activeImages >= 2;
+    },
+    null,
+    { timeout: 5000 },
+  );
+  const titlesAfterFilteredClick = await page.evaluate(() =>
+    Array.from(document.querySelectorAll(".doc-title")).map((el) => el.textContent.trim()),
+  );
+
+  await page.click('[data-window-row="1"] [data-select-window]');
+  await page.dblclick('[data-file-doc="1"]');
+  await page.waitForFunction(
+    () =>
+      Array.from(document.querySelectorAll(".doc-title")).some((el) => el.textContent.includes("doc1.docx")) &&
+      Array.from(document.querySelectorAll(".doc-title")).some((el) => el.textContent.includes("doc2.docx")) &&
+      !Array.from(document.querySelectorAll(".doc-title")).some((el) => el.textContent.includes("doc3.docx")),
+    null,
+    { timeout: 5000 },
+  );
+  await page.waitForFunction(
+    () =>
       document.querySelectorAll('.match-item[data-type="text"]').length > 0 &&
-      document.querySelectorAll('.match-item[data-type="image"]').length > 0,
+      document.querySelectorAll('.match-item[data-type="image"]').length > 0 &&
+      Array.from(document.querySelectorAll(".match-route")).every((el) =>
+        el.textContent.includes("文件 1 ↔ 文件 2"),
+      ),
     null,
     { timeout: 15000 },
   );
@@ -291,11 +332,14 @@ async function main() {
   result.taskOneTitles = taskOneTitles;
   result.taskTwoTitles = taskTwoTitles;
   result.taskOneRestoredTitles = taskOneRestoredTitles;
+  result.filteredPairBeforeClick = filteredPairBeforeClick;
+  result.titlesAfterFilteredClick = titlesAfterFilteredClick;
   result.leftRailCollapsedWidthGain = widthAfterCollapse - widthBeforeCollapse;
   result.leftRailCollapsedWorked = widthAfterCollapse > widthBeforeCollapse + 240;
   result.rightRailCollapsedWidthGain = widthAfterRightCollapse - rightWidthBeforeCollapse;
   result.rightRailCollapsedWorked = widthAfterRightCollapse > rightWidthBeforeCollapse + 300;
   result.errors = errors;
+  result.pairLimitRegression = await runPairLimitRegression(browser, root);
   await page.screenshot({ path: "/tmp/tri_differ_smoke/smoke.png", fullPage: true });
   await browser.close();
 
@@ -328,6 +372,23 @@ async function main() {
     !result.taskOneRestoredTitles.some((title) => title.includes("doc3.docx"))
   ) {
     throw new Error(`Task/window grouping did not preserve independent windows: ${JSON.stringify(result)}`);
+  }
+  if (
+    result.filteredPairBeforeClick.count !== result.filteredPairBeforeClick.items ||
+    result.filteredPairBeforeClick.count < 1 ||
+    result.filteredPairBeforeClick.routes.some((route) => !route.includes("文件 1 ↔ 文件 3")) ||
+    !result.titlesAfterFilteredClick.some((title) => title.includes("doc1.docx")) ||
+    !result.titlesAfterFilteredClick.some((title) => title.includes("doc3.docx")) ||
+    result.titlesAfterFilteredClick.some((title) => title.includes("doc2.docx") || title.includes("doc4.docx"))
+  ) {
+    throw new Error(`Match index is not scoped to the active window pair: ${JSON.stringify(result)}`);
+  }
+  if (
+    result.pairLimitRegression.count < 1 ||
+    result.pairLimitRegression.textItems < 1 ||
+    result.pairLimitRegression.routes.some((route) => !route.includes("文件 1 ↔ 文件 3"))
+  ) {
+    throw new Error(`Text match limiting starved the active file pair: ${JSON.stringify(result)}`);
   }
   if (!result.leftRailCollapsedWorked) {
     throw new Error(`Left rail collapse did not return space to document panes: ${JSON.stringify(result)}`);
@@ -385,6 +446,57 @@ async function main() {
     throw new Error(`Page has horizontal overflow outside document panes: ${JSON.stringify(result)}`);
   }
   console.log(JSON.stringify(result, null, 2));
+}
+
+async function runPairLimitRegression(browser, root) {
+  const files = [
+    "/tmp/tri_differ_smoke/doc5.docx",
+    "/tmp/tri_differ_smoke/doc6.docx",
+    "/tmp/tri_differ_smoke/doc7.docx",
+  ];
+  const page = await browser.newPage({ viewport: { width: 1200, height: 820 } });
+  const errors = [];
+
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("console", (message) => {
+    if (message.type() === "error") errors.push(message.text());
+  });
+
+  await page.goto(pathToFileURL(path.join(root, "index.html")).href, { waitUntil: "load" });
+  await page.setInputFiles("input[data-add-docs]", files);
+  await page.waitForFunction(() => document.querySelectorAll(".file-node.is-loaded").length === 3, null, {
+    timeout: 30000,
+  });
+  await page.click('[data-window-row="1"] [data-select-window]');
+  await page.dblclick('[data-file-doc="2"]');
+  await page.waitForFunction(
+    () =>
+      Array.from(document.querySelectorAll(".doc-title")).some((el) => el.textContent.includes("doc5.docx")) &&
+      Array.from(document.querySelectorAll(".doc-title")).some((el) => el.textContent.includes("doc7.docx")),
+    null,
+    { timeout: 10000 },
+  );
+  await page.waitForFunction(
+    () =>
+      Number(document.querySelector("#matchCount").textContent) > 0 &&
+      Array.from(document.querySelectorAll(".match-route")).every((el) =>
+        el.textContent.includes("文件 1 ↔ 文件 3"),
+      ),
+    null,
+    { timeout: 30000 },
+  );
+
+  const result = await page.evaluate(() => ({
+    count: Number(document.querySelector("#matchCount").textContent),
+    textItems: document.querySelectorAll('.match-item[data-type="text"]').length,
+    routes: Array.from(document.querySelectorAll(".match-route")).map((el) => el.textContent.trim()),
+  }));
+  await page.close();
+
+  if (errors.length) {
+    throw new Error(errors.join("\n"));
+  }
+  return result;
 }
 
 main().catch((error) => {

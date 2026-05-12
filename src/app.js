@@ -426,6 +426,7 @@
 
   function renderSummary() {
     var loadedDocs = getLoadedDocs();
+    var visibleMatches = getCurrentMatches();
     var totals = loadedDocs.reduce(
       function (acc, doc) {
         acc.paragraphs += doc.paragraphs.length;
@@ -449,7 +450,8 @@
       ["图片项", state.imageMatches.length],
       ["实算", formatCount(statsTotal)],
       ["全量", formatCount(statsNaive)],
-      ["索引", allMatches]
+      ["当前索引", visibleMatches.length],
+      ["总索引", allMatches]
     ];
 
     els.summarySection.classList.toggle("is-expanded", state.summaryExpanded);
@@ -457,7 +459,7 @@
     els.toggleSummary.textContent = state.summaryExpanded ? "收起" : "展开";
     els.summaryCompact.innerHTML = [
       compactStat("文档", loadedDocs.length),
-      compactStat("索引", allMatches),
+      compactStat("索引", visibleMatches.length),
       compactStat("图片", totals.images)
     ].join("");
 
@@ -895,12 +897,13 @@
 
   function renderMatches() {
     var allMatches = getVisibleMatches();
-    els.matchCount.textContent = String(state.textMatches.length + state.imageMatches.length);
+    var currentDocs = currentVisibleDocs();
+    els.matchCount.textContent = String(getCurrentMatches().length);
     els.filterTabs.querySelectorAll("[data-filter]").forEach(function (button) {
       button.classList.toggle("is-active", button.dataset.filter === state.activeFilter);
     });
 
-    if (state.isBusy) {
+    if (state.isBusy && !getCurrentMatches().length) {
       els.matchList.innerHTML = '<div class="loading-state">正在对比</div>';
       return;
     }
@@ -910,13 +913,13 @@
       return;
     }
 
-    if (getLoadedDocs().length < 2) {
-      els.matchList.innerHTML = '<div class="empty-state">至少需要两个文档</div>';
+    if (currentDocs.length < 2) {
+      els.matchList.innerHTML = '<div class="empty-state">当前窗口至少需要两份文档</div>';
       return;
     }
 
     if (!allMatches.length) {
-      els.matchList.innerHTML = '<div class="empty-state">暂无符合阈值的雷同项</div>';
+      els.matchList.innerHTML = '<div class="empty-state">当前窗口暂无符合阈值的雷同项</div>';
       return;
     }
 
@@ -1841,21 +1844,34 @@
     await waitForFrame();
 
     try {
-      await prepareImageFingerprints(docs);
       var textResult = await compareText(docs, state.textThreshold, revision);
-      var imageResult = await compareImages(docs, state.imageThreshold, revision);
       if (revision !== state.revision) {
         state.pendingAnalyze = true;
         return;
       }
       state.textMatches = textResult.matches;
+      state.imageMatches = [];
+      state.analysisStats = mergeAnalysisStats(textResult.stats, null);
+      window.__triDifferAnalysisStats = state.analysisStats;
+      state.notice = "";
+      if (textResult.limited) {
+        state.notice = "文本索引已按每组文件对保留前 " + TEXT_MATCH_LIMIT + " 项";
+      }
+      renderSummary();
+      renderDocs();
+      renderMatches();
+      updateControls();
+      await waitForFrame();
+
+      await prepareImageFingerprints(docs);
+      var imageResult = await compareImages(docs, state.imageThreshold, revision);
+      if (revision !== state.revision) {
+        state.pendingAnalyze = true;
+        return;
+      }
       state.imageMatches = imageResult.matches;
       state.analysisStats = mergeAnalysisStats(textResult.stats, imageResult.stats);
       window.__triDifferAnalysisStats = state.analysisStats;
-      state.notice = "";
-      if (state.textMatches.length >= TEXT_MATCH_LIMIT) {
-        state.notice = "文本索引已按最高相似度保留前 " + TEXT_MATCH_LIMIT + " 项";
-      }
     } catch (error) {
       showToast(error && error.message ? error.message : "对比失败");
     } finally {
@@ -1895,10 +1911,41 @@
         }
       }
     }
-    matches.sort(function (a, b) {
-      return b.score - a.score || a.a.docIndex - b.a.docIndex || a.a.paragraphIndex - b.a.paragraphIndex;
+    var limitedResult = limitTextMatchesByPair(matches);
+    return {
+      matches: limitedResult.matches,
+      stats: stats,
+      limited: limitedResult.limited
+    };
+  }
+
+  function limitTextMatchesByPair(matches) {
+    var groups = Object.create(null);
+    matches.forEach(function (match) {
+      var key = docPairKey(match.a.docIndex, match.b.docIndex);
+      if (!groups[key]) groups[key] = [];
+      groups[key].push(match);
     });
-    return { matches: matches.slice(0, TEXT_MATCH_LIMIT), stats: stats };
+
+    var limited = [];
+    var wasLimited = false;
+    Object.keys(groups).forEach(function (key) {
+      var group = groups[key].slice().sort(compareTextMatches);
+      if (group.length > TEXT_MATCH_LIMIT) wasLimited = true;
+      limited = limited.concat(group.slice(0, TEXT_MATCH_LIMIT));
+    });
+    limited.sort(compareTextMatches);
+    return { matches: limited, limited: wasLimited };
+  }
+
+  function compareTextMatches(a, b) {
+    return b.score - a.score || a.a.docIndex - b.a.docIndex || a.a.paragraphIndex - b.a.paragraphIndex;
+  }
+
+  function docPairKey(leftIndex, rightIndex) {
+    var a = Math.min(leftIndex, rightIndex);
+    var b = Math.max(leftIndex, rightIndex);
+    return a + "|" + b;
   }
 
   function comparableSentences(doc) {
@@ -2346,7 +2393,9 @@
       activeSentences: new Set(),
       activeImages: new Set()
     };
+    var scope = currentMatchScope();
     state.textMatches.forEach(function (match) {
+      if (!matchInScope(match, scope)) return;
       sets.sentences.add(match.a.id);
       sets.sentences.add(match.b.id);
       if (match.id === state.activeMatchId) {
@@ -2355,6 +2404,7 @@
       }
     });
     state.imageMatches.forEach(function (match) {
+      if (!matchInScope(match, scope)) return;
       sets.images.add(match.a.id);
       sets.images.add(match.b.id);
       if (match.id === state.activeMatchId) {
@@ -2368,7 +2418,6 @@
   function activateMatch(matchId) {
     state.activeMatchId = matchId;
     var match = findMatch(matchId);
-    showDocsForMatch(match);
     renderDocs();
     renderFileSlots();
     renderSummary();
@@ -2407,16 +2456,53 @@
 
   function getVisibleMatches() {
     var all = [];
+    var scope = currentMatchScope();
     if (state.activeFilter === "all" || state.activeFilter === "text") {
       all = all.concat(state.textMatches);
     }
     if (state.activeFilter === "all" || state.activeFilter === "image") {
       all = all.concat(state.imageMatches);
     }
+    all = all.filter(function (match) {
+      return matchInScope(match, scope);
+    });
     all.sort(function (a, b) {
       return b.score - a.score;
     });
     return all;
+  }
+
+  function getCurrentMatches() {
+    var scope = currentMatchScope();
+    return state.textMatches.concat(state.imageMatches).filter(function (match) {
+      return matchInScope(match, scope);
+    });
+  }
+
+  function currentMatchScope() {
+    var docIds = currentVisibleDocs().map(function (doc) {
+      return doc.index;
+    });
+    var docSet = Object.create(null);
+    docIds.forEach(function (id) {
+      docSet[id] = true;
+    });
+    return { docIds: docIds, docSet: docSet };
+  }
+
+  function currentVisibleDocs() {
+    return compareWindows()
+      .map(function (win) {
+        return getDocById(win.docId);
+      })
+      .filter(function (doc) {
+        return doc && !doc.error && !doc.isLoading;
+      });
+  }
+
+  function matchInScope(match, scope) {
+    if (!match || !scope || scope.docIds.length < 2) return false;
+    return !!scope.docSet[match.a.docIndex] && !!scope.docSet[match.b.docIndex];
   }
 
   function exportIndex() {
@@ -2710,29 +2796,6 @@
       docId: docId
     });
     state.nextWindowId += 1;
-  }
-
-  function showDocsForMatch(match) {
-    if (!match) return;
-    var leftId = match.a.docIndex;
-    var rightId = match.b.docIndex;
-    assignMatchWindow(0, leftId);
-    assignMatchWindow(1, rightId);
-    if (state.viewWindows[0]) selectActiveWindow(state.viewWindows[0].id, false);
-    normalizeViewWindows();
-  }
-
-  function assignMatchWindow(position, docId) {
-    if (!getDocById(docId)) return;
-    while (state.viewWindows.length <= position) {
-      addWindowObject(null);
-    }
-    var win = state.viewWindows[position] || state.viewWindows[0];
-    var otherIndex = windowIndexByDoc(docId);
-    if (otherIndex !== -1 && state.viewWindows[otherIndex] !== win) {
-      state.viewWindows[otherIndex].docId = win.docId || null;
-    }
-    win.docId = docId;
   }
 
   function docLabel(id) {
