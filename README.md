@@ -1,37 +1,120 @@
-# Word 多文档对比工具
+# Tri Differ — Multi-Document Word Comparison
 
-这是一个纯前端 `.docx` 对比工具。直接打开 `index.html` 即可使用，文档解析、Word 页面展示、文本对比和图片指纹计算都在浏览器本地完成。
+[English](README.md) | [Simplified Chinese](README.zh-CN.md)
 
-## 功能
+Tri Differ is a browser-based `.docx` comparison tool. It loads multiple Word documents, renders Word-like pages, compares text and embedded images, and builds a navigable similarity index. All document processing happens locally in the browser.
 
-- 支持一次添加多个 Word 文件，文档总数不固定。
-- 左侧栏以文件目录方式管理文档库，同时管理任务；每个任务是一组独立的 A/B 窗口。
-- A/B 窗口可以选中，双击左侧目录中的文件会打开到当前窗口。
-- 左右侧栏都可以折叠，把空间让给中间文档窗口。
-- 中间始终只渲染当前任务的 A/B 两个完整 Word 页面，文件目录中的其他文档不渲染页面，避免多文档时变成四宫格。
-- 右侧栏展示可折叠概览和当前 A/B 窗口的雷同索引，索引保持主区域高度，文件区和索引区独立滚动且不出现横向滚动条。
-- 文档窗口支持页面缩放，默认使用“适合页”让页面完整落在窗口内。
-- 以接近 Word 原文档的纸张页面展示 `.docx`，保留页面尺寸、页边距、段落对齐、缩进、行距、基础文字格式、表格和内嵌图片位置。
-- 解析 `.docx` 正文语句和内嵌图片用于比对，不再把文档正文展示成抽取段落列表。
-- 生成文本雷同索引，按相似度排序。
-- 生成图片雷同索引，支持完全一致和感知哈希相近图片。
-- 对比时使用文本候选索引和图片哈希分桶，避免对所有句子/图片做全量两两比较；概览中会显示“实算”和“全量”用于观察削减效果。
-- 点击索引项会跳转并高亮两个对应位置。
-- 可调文本相似度阈值和图片哈希距离容差。
-- 可导出 JSON 索引。
+## Highlights
 
-## 使用
+- Load any number of `.docx` files in one session.
+- Organize comparisons as independent tasks, each with its own A/B document windows.
+- Select an A/B window and double-click a file in the document library to open it in that window.
+- Collapse either sidebar to give more space to the document panes.
+- Render only the active task's two full Word-like document views instead of rendering every loaded file.
+- Preserve page size, margins, paragraph alignment, indentation, line spacing, basic text formatting, tables, and inline image placement as closely as practical in a browser.
+- Generate text similarity matches sorted by score.
+- Detect identical and visually similar embedded images using file digests and 64-bit dHash fingerprints.
+- Reduce comparison work with text candidate indexing and image hash buckets instead of comparing every possible pair.
+- Filter the match index to the active A/B document pair.
+- Jump to and highlight both matching locations by selecting an index entry.
+- Adjust the text similarity threshold, image hash-distance tolerance, and page zoom.
+- Export the similarity index as JSON.
+- Keep documents private: no upload or server-side conversion is required.
 
-1. 打开 `index.html`。
-2. 点击“添加 Word”，选择一个或多个 `.docx` 文件。
-3. 等待自动对比，或点击“对比”。
-4. 在左侧选择当前任务和当前窗口，双击文件目录中的文档打开到该窗口；“雷同索引”会随当前 A/B 窗口过滤，点击条目只跳转并高亮当前窗口中的对应位置。
+## Quick Start
 
-## 说明
+No build step or application installation is required.
 
-`.docx` 本质是 ZIP 包，本工具通过 `vendor/jszip.min.js` 解压并读取 `word/document.xml`、页面设置、段落/表格结构、关系文件与 `word/media/*`。页面展示是浏览器内的近似 Word 版式渲染，不依赖服务端转换。图片雷同使用 64 位 dHash，适合发现缩放、轻微压缩后仍相近的图片；无法被浏览器绘制的格式仍可通过完全一致的文件摘要匹配。
+### Option 1: Open Directly
 
-## 验证
+1. Clone or download this repository.
+2. Open `index.html` in a modern desktop browser.
+
+### Option 2: Run a Local Web Server
+
+```bash
+git clone git@github.com:jameswibe79/tri_differ.git
+cd tri_differ
+python3 -m http.server 8000
+```
+
+Then open:
+
+```text
+http://localhost:8000
+```
+
+A local server is useful when a browser applies stricter permissions to pages opened with the `file://` protocol.
+
+## Usage
+
+1. Click **Add Word** and select one or more `.docx` files.
+2. Wait for automatic analysis, or click **Compare**.
+3. Select a task and then select its A or B window in the left sidebar.
+4. Double-click a document in the file library to open it in the selected window.
+5. Review the similarity index in the right sidebar. The index follows the active A/B pair.
+6. Select a text or image match to jump to and highlight both corresponding locations.
+7. Adjust the text threshold or image tolerance when needed.
+8. Use **Export** to save the generated index as JSON.
+
+## How It Works
+
+A `.docx` file is a ZIP archive. Tri Differ uses the bundled `vendor/jszip.min.js` to read:
+
+- `word/document.xml`
+- page and margin settings
+- paragraph and table structures
+- document relationships
+- embedded files under `word/media/`
+
+The application reconstructs an approximate Word-style page layout directly in the browser. It does not require Microsoft Word, LibreOffice, a backend service, or a document-conversion server.
+
+Text comparison uses indexed candidate generation to avoid an exhaustive comparison of every sentence pair. Image comparison combines exact file digests with 64-bit difference hashes, making it possible to find both identical images and images that remain visually similar after scaling or light recompression.
+
+## Privacy
+
+Documents stay in the current browser session. The application does not upload files or document contents to a remote service. Closing or refreshing the page clears the in-memory session unless the browser itself retains page state.
+
+## Browser Requirements
+
+Use a current desktop browser with support for:
+
+- File API and `ArrayBuffer`
+- `DOMParser`
+- Web Crypto
+- Canvas
+- modern JavaScript and CSS
+
+Chromium-based browsers are used by the smoke test.
+
+## Limitations
+
+- Only `.docx` documents are supported.
+- Browser rendering approximates Microsoft Word layout and is not a pixel-perfect replacement for Word's rendering engine.
+- Advanced Word features may not be represented exactly.
+- Rich image formats that a browser cannot draw may still be detected as exact binary matches, but perceptual comparison may be unavailable.
+- Analysis performance depends on document size, sentence count, embedded image count, and the selected thresholds.
+
+## Project Structure
+
+```text
+tri_differ/
+├── index.html
+├── README.md
+├── README.zh-CN.md
+├── src/
+│   ├── app.js
+│   └── styles.css
+├── tests/
+│   ├── create-fixtures.py
+│   └── smoke.js
+└── vendor/
+    └── jszip.min.js
+```
+
+## Verification
+
+Basic syntax and browser smoke checks:
 
 ```bash
 python3 tests/create-fixtures.py
@@ -39,3 +122,12 @@ node --check src/app.js
 node --check tests/smoke.js
 node tests/smoke.js
 ```
+
+The browser smoke test requires Playwright and a Chrome-compatible browser. If Playwright is not already available:
+
+```bash
+npm install --no-save playwright
+npx playwright install chrome
+```
+
+The fixture generator writes temporary test documents under `/tmp/tri_differ_smoke`.
